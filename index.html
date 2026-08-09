@@ -1,0 +1,956 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Angry Birds Style — 2D Игра</title>
+  <style>
+    html,body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      background: #0b0f1a;
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      color: #fff;
+      overflow: hidden;
+      user-select: none;
+      -webkit-user-select: none;
+      touch-action: none;
+    }
+    #wrap {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 12px;
+      box-sizing: border-box;
+    }
+    #c {
+      display: block;
+      width: min(980px, 100%);
+      height: min(720px, 100%);
+      background: linear-gradient(180deg, #7ec8ff 0%, #bde6ff 55%, #e8f7e0 100%);
+      border-radius: 16px;
+      box-shadow: 0 30px 70px rgba(0,0,0,0.45);
+      cursor: crosshair;
+    }
+    #ui {
+      position: absolute;
+      top: 16px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: rgba(10, 14, 28, 0.7);
+      backdrop-filter: blur(8px);
+      padding: 10px 16px;
+      border-radius: 999px;
+      display: flex;
+      gap: 18px;
+      align-items: center;
+      font-size: 14px;
+      letter-spacing: 0.2px;
+      border: 1px solid rgba(255,255,255,0.12);
+    }
+    .pill {
+      background: rgba(255,255,255,0.08);
+      padding: 6px 10px;
+      border-radius: 999px;
+      min-width: 28px;
+      text-align: center;
+    }
+    #overlay {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      background: rgba(6, 9, 20, 0.55);
+      backdrop-filter: blur(6px);
+      gap: 18px;
+      text-align: center;
+      padding: 20px;
+    }
+    #overlay h1 {
+      margin: 0;
+      font-size: clamp(28px, 5vw, 44px);
+      line-height: 1.1;
+      text-shadow: 0 2px 8px rgba(0,0,0,0.35);
+    }
+    #overlay p {
+      margin: 0;
+      max-width: 520px;
+      opacity: 0.9;
+      line-height: 1.45;
+      font-size: clamp(14px, 2vw, 16px);
+    }
+    #overlay button {
+      border: 0;
+      background: #ff3b6b;
+      color: #fff;
+      padding: 14px 24px;
+      border-radius: 999px;
+      font-size: 16px;
+      cursor: pointer;
+      box-shadow: 0 10px 25px rgba(255, 59, 107, 0.35);
+      transition: transform .1s ease, box-shadow .1s ease;
+    }
+    #overlay button:hover {
+      transform: translateY(-1px) scale(1.01);
+      box-shadow: 0 14px 30px rgba(255, 59, 107, 0.45);
+    }
+    #overlay button:active {
+      transform: translateY(1px) scale(0.99);
+    }
+  </style>
+</head>
+<body>
+  <div id="wrap">
+    <canvas id="c" width="980" height="720"></canvas>
+  </div>
+  <div id="ui">
+    <div class="pill" id="scoreEl">Очки: 0</div>
+    <div class="pill" id="birdEl">Птицы: 3</div>
+    <div class="pill" id="pigEl">Свиньи: 0</div>
+  </div>
+  <div id="overlay">
+    <h1>Angry Birds Style</h1>
+    <p>Тяни за птицу назад, чтобы натянуть рогатку, и отпусти, чтобы запустить. Сломай все свиней, используя птиц и блоки.</p>
+    <button id="startBtn">Играть</button>
+  </div>
+
+  <script>
+  (function() {
+    'use strict';
+
+    // ---------------------------- Canvas & IO ----------------------------
+    const cvs = document.getElementById('c');
+    const ctx = cvs.getContext('2d');
+    const W = cvs.width;
+    const H = cvs.height;
+    const GROUND_Y = H - 80;
+
+    const overlay = document.getElementById('overlay');
+    const startBtn = document.getElementById('startBtn');
+    const scoreEl = document.getElementById('scoreEl');
+    const birdEl = document.getElementById('birdEl');
+    const pigEl = document.getElementById('pigEl');
+
+    const pointer = { x: 0, y: 0, down: false, inside: false };
+    function setPointer(e) {
+      const r = cvs.getBoundingClientRect();
+      const x = (e.clientX - r.left) * (W / r.width);
+      const y = (e.clientY - r.top) * (H / r.height);
+      pointer.x = x;
+      pointer.y = y;
+      pointer.inside = true;
+    }
+    cvs.addEventListener('pointerdown', (e) => { pointer.down = true; setPointer(e); cvs.setPointerCapture(e.pointerId); });
+    cvs.addEventListener('pointermove', setPointer);
+    cvs.addEventListener('pointerup', (e) => { pointer.down = false; setPointer(e); cvs.releasePointerCapture(e.pointerId); });
+    cvs.addEventListener('pointercancel', () => { pointer.down = false; });
+    cvs.addEventListener('pointerleave', () => { pointer.inside = false; pointer.down = false; });
+    cvs.addEventListener('pointerenter', () => { pointer.inside = true; });
+
+    // ---------------------------- Game State ----------------------------
+    const STATE = { MENU: 'menu', AIMING: 'aiming', FLYING: 'flying', SETTLE: 'settle', WON: 'won', LOST: 'lost' };
+    let state = STATE.MENU;
+    let screenShake = 0;
+    let dt = 1 / 60;
+    let time = 0;
+
+    // ---------------------------- Physics Constants ----------------------------
+    const GRAVITY = 980;
+    const SLING = { x: 180, y: GROUND_Y - 110 };
+    const MAX_PULL = 90;
+    const LAUNCH_MULT = 7.2;
+    const AIR_DRAG = 0.00025;
+    const ANG_DRAG = 0.6;
+    const RESTITUTION = 0.22;
+    const FRICTION = 0.75;
+    const SLEEP_SPEED = 18;
+    const SLEEP_TIME = 0.55;
+    const GROUND_BOUNCE = 0.18;
+    const IMPULSE_DAMAGE = 1.8;
+    const BLOCK_HP = 120;
+    const PIG_HP = 90;
+    const SUBSTEPS = 8;
+
+    // ---------------------------- Helpers ----------------------------
+    function rand(a, b) { return a + Math.random() * (b - a); }
+    function clamp(v, lo, hi) { return v < lo ? lo : v > hi ? hi : v; }
+    function dist(ax, ay, bx, by) { const dx = ax - bx, dy = ay - by; return Math.hypot(dx, dy); }
+    function rot(px, py, a) { const c = Math.cos(a), s = Math.sin(a); return { x: px * c - py * s, y: px * s + py * c }; }
+
+    // ---------------------------- Bodies ----------------------------
+    class Body {
+      constructor(x, y, w, h, type, angle = 0) {
+        this.x = x;
+        this.y = y;
+        this.w = w;
+        this.h = h;
+        this.type = type;
+        this.vx = 0;
+        this.vy = 0;
+        this.angle = angle;
+        this.angVel = 0;
+        this.mass = w * h * 0.012;
+        this.invMass = 1 / this.mass;
+        this.inertia = (this.mass * (w * w + h * h)) / 12;
+        this.invInertia = 1 / this.inertia;
+        this.restitution = RESTITUTION;
+        this.sleepT = 0;
+        this.static = false;
+        this.alive = true;
+        this.hp = type === 'pig' ? PIG_HP : BLOCK_HP;
+        this.color = type === 'bird' ? '#ff4f5a' : type === 'pig' ? '#78e04a' : '#d8b460';
+        this.highlight = '#fff';
+      }
+    }
+
+    function projectBox(b, axis) {
+      const hx = b.w / 2;
+      const hy = b.h / 2;
+      const c = Math.cos(b.angle), s = Math.sin(b.angle);
+      const corners = [
+        { x: -hx, y: -hy },
+        { x:  hx, y: -hy },
+        { x:  hx, y:  hy },
+        { x: -hx, y:  hy }
+      ];
+      let mn = Infinity, mx = -Infinity;
+      for (const p of corners) {
+        const rx = p.x * c - p.y * s;
+        const ry = p.x * s + p.y * c;
+        const d = (b.x + rx) * axis.x + (b.y + ry) * axis.y;
+        if (d < mn) mn = d;
+        if (d > mx) mx = d;
+      }
+      return { min: mn, max: mx };
+    }
+
+    function overlapOnAxis(a, b, axis) {
+      const pa = projectBox(a, axis);
+      const pb = projectBox(b, axis);
+      if (pa.max < pb.min || pb.max < pa.min) return null;
+      const oMin = Math.max(pa.min, pb.min);
+      const oMax = Math.min(pa.max, pb.max);
+      return { pen: oMax - oMin, axis };
+    }
+
+    function satCollision(a, b) {
+      const hx = b.w / 2;
+      const hy = b.h / 2;
+      const axes = [
+        { x: Math.cos(a.angle), y: Math.sin(a.angle) },
+        { x: -Math.sin(a.angle), y: Math.cos(a.angle) },
+        { x: Math.cos(b.angle), y: Math.sin(b.angle) },
+        { x: -Math.sin(b.angle), y: Math.cos(b.angle) }
+      ];
+      let best = null;
+      for (const axis of axes) {
+        const res = overlapOnAxis(a, b, axis);
+        if (!res) return null;
+        if (!best || res.pen < best.pen) best = res;
+      }
+      return best;
+    }
+
+    function resolveCollision(a, b, pen, axis, dt) {
+      const nx = axis.x, ny = axis.y;
+      const rAx = a.x, rAy = a.y;
+      const rBx = b.x, rBy = b.y;
+
+      // contact points on surfaces
+      const sA = rAx * nx + rAy * ny;
+      const sB = rBx * nx + rBy * ny;
+      const s = (Math.max(sA - a.w / 2, sB - b.w / 2) + Math.min(sA + a.w / 2, sB + b.w / 2)) * 0.5;
+      const cpAx = rAx + nx * (s - sA);
+      const cpAy = rAy + ny * (s - sA);
+      const cpBx = rBx + nx * (s - sB);
+      const cpBy = rBy + ny * (s - sB);
+
+      const rax = cpAx - a.x, ray = cpAy - a.y;
+      const rbx = cpBx - b.x, rby = cpBy - b.y;
+
+      const vAx = a.vx - a.angVel * ray;
+      const vAy = a.vy + a.angVel * rax;
+      const vBx = b.vx - b.angVel * rby;
+      const vBy = b.vy + b.angVel * rbx;
+
+      const relVx = vAx - vBx;
+      const relVy = vAy - vBy;
+      const vn = relVx * nx + relVy * ny;
+
+      if (vn > 30) return 0;
+
+      const invMassSum = (a.static ? 0 : a.invMass) + (b.static ? 0 : b.invMass);
+      if (invMassSum < 1e-9) return 0;
+
+      const e = (vn < -40) ? Math.max(a.restitution, b.restitution) : 0;
+      const j = -(1 + e) * vn / invMassSum;
+      const jx = j * nx;
+      const jy = j * ny;
+
+      if (!a.static) {
+        a.vx += jx * a.invMass;
+        a.vy += jy * a.invMass;
+        a.angVel += (rax * jy - ray * jx) * a.invInertia;
+      }
+      if (!b.static) {
+        b.vx -= jx * b.invMass;
+        b.vy -= jy * b.invMass;
+        b.angVel -= (rbx * jy - rby * jx) * b.invInertia;
+      }
+
+      // positional correction
+      const corr = Math.max(pen - 0.4, 0) / invMassSum * 0.6;
+      const cx = corr * nx;
+      const cy = corr * ny;
+      if (!a.static) { a.x += cx * a.invMass; a.y += cy * a.invMass; }
+      if (!b.static) { b.x -= cx * b.invMass; b.y -= cy * b.invMass; }
+
+      // wake sleeping bodies
+      if (Math.abs(j) > 220) {
+        if (a.static) { a.static = false; a.sleepT = 0; }
+        if (b.static) { b.static = false; b.sleepT = 0; }
+      }
+
+      return Math.abs(j);
+    }
+
+    // ---------------------------- Level ----------------------------
+    function buildLevel() {
+      const bodies = [];
+      const pigs = [];
+      const debris = [];
+
+      function addBox(x, y, w, h, angle = 0) {
+        const b = new Body(x, y, w, h, 'box', angle);
+        bodies.push(b);
+        return b;
+      }
+
+      function addPig(x, y) {
+        const p = new Body(x, y, 36, 36, 'pig');
+        pigs.push(p);
+        bodies.push(p);
+        return p;
+      }
+
+      // Ground segments
+      addBox(490, GROUND_Y + 20, 1200, 40, 0);
+      addBox(490, GROUND_Y + 60, 800, 40, 0);
+
+      // Tower columns
+      const baseX = 740;
+      const baseY = GROUND_Y - 20;
+      const bw = 28;
+      const bh = 90;
+
+      for (let i = 0; i < 3; i++) {
+        const cx = baseX + i * (bw + 4);
+        addBox(cx, baseY - bh / 2, bw, bh, 0);
+        addBox(cx, baseY - bh - 14, bw + 18, 20, 0);
+      }
+
+      // Cap
+      addBox(baseX + bw + 4, baseY - bh - 34, (bw + 18) * 3 - 4, 20, 0);
+
+      // Pigs
+      addPig(baseX + bw + 4, baseY - bh - 54);
+      addPig(baseX + (bw + 4) * 2, baseY - bh - 54);
+      addPig(baseX + (bw + 4) * 1, GROUND_Y - 45);
+
+      // Small left stack
+      const lx = 580;
+      const ly = GROUND_Y - 20;
+      addBox(lx, ly - 30, 24, 60, 0);
+      addBox(lx, ly - 62, 50, 18, 0);
+      addPig(lx, ly - 78);
+
+      // Small right stack
+      const rx = 880;
+      const ry = GROUND_Y - 20;
+      addBox(rx, ry - 30, 24, 60, 0);
+      addBox(rx, ry - 62, 50, 18, 0);
+      addPig(rx, ry - 78);
+
+      return { bodies, pigs, debris };
+    }
+
+    // ---------------------------- Simulation ----------------------------
+    let level;
+    let currentBird;
+    let launchedBird;
+    let score = 0;
+    let birdsLeft = 3;
+
+    function resetSim() {
+      level = buildLevel();
+      birdsLeft = 3;
+      score = 0;
+      state = STATE.AIMING;
+      spawnBird();
+      launchedBird = null;
+      screenShake = 0;
+      time = 0;
+    }
+
+    function spawnBird() {
+      currentBird = new Body(SLING.x, SLING.y, 30, 30, 'bird');
+      currentBird.mass = 2.2;
+      currentBird.invMass = 1 / currentBird.mass;
+      currentBird.inertia = (currentBird.mass * (30 * 30 + 30 * 30)) / 12;
+      currentBird.invInertia = 1 / currentBird.inertia;
+      level.bodies.push(currentBird);
+    }
+
+    function stepPhysics(dt) {
+      const sub = dt / SUBSTEPS;
+      for (let s = 0; s < SUBSTEPS; s++) {
+        // integrate & sleeping
+        for (const b of level.bodies) {
+          if (b === currentBird && state === STATE.AIMING) continue;
+          if (b.static) continue;
+
+          // gravity
+          b.vy += GRAVITY * sub;
+
+          // drag
+          const speed = Math.hypot(b.vx, b.vy);
+          if (speed > 0.1) {
+            const drag = 1 - AIR_DRAG * speed * sub;
+            b.vx *= drag;
+            b.vy *= drag;
+          }
+          b.angVel *= Math.pow(ANG_DRAG, sub);
+
+          b.x += b.vx * sub;
+          b.y += b.vy * sub;
+          b.angle += b.angVel * sub;
+
+          // ground collision
+          const halfH = b.h / 2;
+          if (b.y + halfH > GROUND_Y) {
+            b.y = GROUND_Y - halfH;
+            if (b.vy > 150) {
+              b.vy *= -GROUND_BOUNCE;
+              b.angVel += rand(-3, 3);
+            } else {
+              b.vy = 0;
+            }
+            b.vx *= FRICTION;
+          }
+
+          // sleeping
+          const sp = Math.hypot(b.vx, b.vy);
+          const angSp = Math.abs(b.angVel);
+          if (sp < SLEEP_SPEED && angSp < 0.08 && b.y + halfH >= GROUND_Y - 1) {
+            b.sleepT += sub;
+            if (b.sleepT > SLEEP_TIME) {
+              b.static = true;
+              b.vx = 0;
+              b.vy = 0;
+              b.angVel = 0;
+            }
+          } else {
+            b.sleepT = 0;
+          }
+        }
+
+        // collisions
+        const pairs = [];
+        for (let i = 0; i < level.bodies.length; i++) {
+          for (let j = i + 1; j < level.bodies.length; j++) {
+            const a = level.bodies[i];
+            const b = level.bodies[j];
+            if (!a.alive || !b.alive) continue;
+            if (a === currentBird && state === STATE.AIMING) continue;
+            if (a.static && b.static) continue;
+            const col = satCollision(a, b);
+            if (col) pairs.push([a, b, col.pen, col.axis]);
+          }
+        }
+        let totalImpulse = 0;
+        for (const [a, b, pen, axis] of pairs) {
+          const j = resolveCollision(a, b, pen, axis, sub);
+          totalImpulse += j;
+        }
+        if (totalImpulse > 0) {
+          for (const [a, b, pen, axis] of pairs) {
+            const dmg = totalImpulse * IMPULSE_DAMAGE * 0.015;
+            if (!a.static && a.type === 'pig') a.hp -= dmg;
+            if (!b.static && b.type === 'pig') b.hp -= dmg;
+          }
+        }
+      }
+
+      // damage & death
+      for (let i = level.bodies.length - 1; i >= 0; i--) {
+        const b = level.bodies[i];
+        if (!b.alive) continue;
+        if (b.type === 'pig' && b.hp <= 0) {
+          b.alive = false;
+          score += 500;
+          spawnExplosion(b.x, b.y, '#78e04a');
+        } else if (b.type === 'box' && b.hp <= 0) {
+          b.alive = false;
+          score += 100;
+          spawnExplosion(b.x, b.y, '#d8b460');
+        }
+      }
+      for (let i = level.bodies.length - 1; i >= 0; i--) {
+        if (!level.bodies[i].alive) level.bodies.splice(i, 1);
+      }
+
+      // debris crush: damage nearby pigs when blocks break
+      for (const d of level.debris) {
+        if (!d.alive) continue;
+        for (const p of level.pigs) {
+          if (!p.alive) continue;
+          const dd = dist(d.x, d.y, p.x, p.y);
+          if (dd < d.w * 0.7 + d.h * 0.7 + 16) {
+            p.hp = 0;
+          }
+        }
+      }
+    }
+
+    function updateParticles(dt) {
+      for (let i = particles.length - 1; i >= 0; i--) {
+        const p = particles[i];
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        p.vy += 350 * dt;
+        p.life -= dt;
+        if (p.life <= 0) particles.splice(i, 1);
+      }
+    }
+
+    function spawnExplosion(x, y, color) {
+      for (let i = 0; i < 18; i++) {
+        particles.push({
+          x, y,
+          vx: rand(-240, 240),
+          vy: rand(-340, -80),
+          life: rand(0.35, 0.85),
+          maxLife: 0.85,
+          color,
+          size: rand(3, 7)
+        });
+      }
+    }
+
+    function spawnDust(x, y) {
+      for (let i = 0; i < 6; i++) {
+        particles.push({
+          x, y,
+          vx: rand(-60, 60),
+          vy: rand(-90, -20),
+          life: rand(0.2, 0.45),
+          maxLife: 0.45,
+          color: 'rgba(255,255,255,0.7)',
+          size: rand(2, 5)
+        });
+      }
+    }
+
+    let particles = [];
+
+    // ---------------------------- Controls & Launch ----------------------------
+    function pullVector() {
+      const dx = SLING.x - pointer.x;
+      const dy = SLING.y - pointer.y;
+      const d = Math.hypot(dx, dy);
+      const pull = clamp(d, 0, MAX_PULL);
+      const ang = Math.atan2(dy, dx);
+      return { x: Math.cos(ang) * pull, y: Math.sin(ang) * pull, pull };
+    }
+
+    function launchBird() {
+      if (!currentBird) return;
+      const p = pullVector();
+      launchedBird = currentBird;
+      launchedBird.vx = p.x * LAUNCH_MULT;
+      launchedBird.vy = p.y * LAUNCH_MULT;
+      currentBird = null;
+      state = STATE.FLYING;
+      birdsLeft--;
+      spawnDust(SLING.x, SLING.y);
+    }
+
+    // ---------------------------- Game Loop ----------------------------
+    function update() {
+      if (state === STATE.FLYING || state === STATE.SETTLE) {
+        stepPhysics(dt);
+        updateParticles(dt);
+      }
+
+      // state transitions
+      if (state === STATE.FLYING) {
+        const b = launchedBird;
+        if (!b) return;
+        const speed = Math.hypot(b.vx, b.vy);
+        if (speed < 15 && b.y + b.h / 2 >= GROUND_Y - 5) {
+          state = STATE.SETTLE;
+        }
+      }
+
+      if (state === STATE.SETTLE) {
+        let allSlow = true;
+        for (const b of level.bodies) {
+          const sp = Math.hypot(b.vx, b.vy);
+          if (sp > 12) { allSlow = false; break; }
+        }
+        if (allSlow) {
+          checkEnd();
+        }
+      }
+
+      if (state === STATE.AIMING && pointer.down && currentBird) {
+        const p = pullVector();
+        const d = Math.hypot(p.x, p.y);
+        if (d > 6) spawnDust(SLING.x - p.x, SLING.y - p.y);
+      }
+
+      if (state === STATE.WON || state === STATE.LOST) {
+        updateParticles(dt);
+      }
+    }
+
+    function checkEnd() {
+      const alivePigs = level.pigs.filter(p => p.alive).length;
+      if (alivePigs === 0) {
+        state = STATE.WON;
+      } else if (birdsLeft <= 0 && (!launchedBird || launchedBird && Math.hypot(launchedBird.vx, launchedBird.vy) < 10)) {
+        state = STATE.LOST;
+      }
+    }
+
+    function draw() {
+      ctx.save();
+      if (screenShake > 0.1) {
+        ctx.translate(rand(-screenShake, screenShake), rand(-screenShake, screenShake));
+        screenShake *= 0.88;
+      } else {
+        screenShake = 0;
+      }
+
+      // Sky
+      const sky = ctx.createLinearGradient(0, 0, 0, GROUND_Y);
+      sky.addColorStop(0, '#7ec8ff');
+      sky.addColorStop(0.7, '#bde6ff');
+      sky.addColorStop(1, '#e8f7e0');
+      ctx.fillStyle = sky;
+      ctx.fillRect(0, 0, W, GROUND_Y);
+
+      // Distant hills
+      ctx.fillStyle = '#b5d9a6';
+      ctx.beginPath();
+      ctx.moveTo(0, GROUND_Y);
+      for (let x = 0; x <= W; x += 40) {
+        ctx.lineTo(x, GROUND_Y - 40 - Math.sin(x * 0.006) * 25 - Math.cos(x * 0.013) * 18);
+      }
+      ctx.lineTo(W, GROUND_Y);
+      ctx.closePath();
+      ctx.fill();
+
+      // Ground
+      const ground = ctx.createLinearGradient(0, GROUND_Y, 0, H);
+      ground.addColorStop(0, '#6abf4b');
+      ground.addColorStop(0.18, '#4a9a30');
+      ground.addColorStop(1, '#2d5a1a');
+      ctx.fillStyle = ground;
+      ctx.fillRect(0, GROUND_Y, W, H - GROUND_Y);
+
+      // Grass tufts
+      ctx.strokeStyle = '#3f7a24';
+      ctx.lineWidth = 2;
+      for (let x = 20; x < W; x += 55) {
+        const h = 8 + Math.sin(x * 0.18) * 5;
+        ctx.beginPath();
+        ctx.moveTo(x, GROUND_Y);
+        ctx.lineTo(x - 5, GROUND_Y - h);
+        ctx.moveTo(x, GROUND_Y);
+        ctx.lineTo(x + 5, GROUND_Y - h);
+        ctx.stroke();
+      }
+
+      // Slingshot base
+      ctx.strokeStyle = '#3e2210';
+      ctx.lineWidth = 8;
+      ctx.beginPath();
+      ctx.moveTo(SLING.x, GROUND_Y);
+      ctx.lineTo(SLING.x, SLING.y + 30);
+      ctx.stroke();
+      ctx.lineWidth = 6;
+      ctx.beginPath();
+      ctx.moveTo(SLING.x - 14, SLING.y + 30);
+      ctx.lineTo(SLING.x + 14, SLING.y + 30);
+      ctx.stroke();
+
+      // Slingshot back band
+      if (state === STATE.AIMING && currentBird) {
+        const p = pullVector();
+        ctx.strokeStyle = '#1a0f05';
+        ctx.lineWidth = 7;
+        ctx.beginPath();
+        ctx.moveTo(SLING.x - 14, SLING.y + 28);
+        ctx.lineTo(SLING.x - p.x, SLING.y - p.y);
+        ctx.stroke();
+      }
+
+      // Draw bodies
+      for (const b of level.bodies) {
+        if (b === currentBird && state === STATE.AIMING) continue;
+        drawBody(b);
+      }
+
+      // Slingshot front band + bird
+      if (state === STATE.AIMING && currentBird) {
+        const p = pullVector();
+        ctx.strokeStyle = '#1a0f05';
+        ctx.lineWidth = 7;
+        ctx.beginPath();
+        ctx.moveTo(SLING.x + 14, SLING.y + 28);
+        ctx.lineTo(SLING.x + p.x, SLING.y - p.y);
+        ctx.stroke();
+
+        drawBody(currentBird);
+      }
+
+      // Particles
+      for (const p of particles) {
+        const a = clamp(p.life / p.maxLife, 0, 1);
+        ctx.globalAlpha = a;
+        ctx.fillStyle = p.color;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.size * a, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+
+      // Trajectory preview while aiming
+      if (state === STATE.AIMING && currentBird && pointer.down) {
+        const p = pullVector();
+        const vx0 = p.x * LAUNCH_MULT;
+        const vy0 = p.y * LAUNCH_MULT;
+        ctx.strokeStyle = 'rgba(255,255,255,0.55)';
+        ctx.lineWidth = 3;
+        ctx.setLineDash([8, 10]);
+        ctx.beginPath();
+        let px = SLING.x, py = SLING.y;
+        let pvx = vx0, pvy = vy0;
+        ctx.moveTo(px, py);
+        for (let t = 0; t < 45; t++) {
+          pvy += GRAVITY * (1 / 60);
+          px += pvx * (1 / 60);
+          py += pvy * (1 / 60);
+          ctx.lineTo(px, py);
+          if (py > GROUND_Y) break;
+        }
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+
+      // HUD overlay
+      scoreEl.textContent = 'Очки: ' + Math.floor(score);
+      birdEl.textContent = 'Птицы: ' + Math.max(0, birdsLeft);
+      pigEl.textContent = 'Свиньи: ' + level.pigs.filter(p => p.alive).length;
+
+      if (state === STATE.WON) drawOverlay('Победа!', 'Ты разобрал все свиньи!', 'Сыграть снова');
+      if (state === STATE.LOST) drawOverlay('Поражение', 'Птицы закончились, а свиньи остались.', 'Попробовать снова');
+    }
+
+    function drawBody(b) {
+      ctx.save();
+      ctx.translate(b.x, b.y);
+      ctx.rotate(b.angle);
+
+      const hw = b.w / 2;
+      const hh = b.h / 2;
+
+      if (b.type === 'bird') {
+        // bird body
+        ctx.fillStyle = '#ff4f5a';
+        ctx.beginPath();
+        ctx.arc(0, 0, hw, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#9b1f2a';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+
+        // eyes
+        ctx.fillStyle = '#fff';
+        ctx.beginPath();
+        ctx.arc(-7, -5, 7, 0, Math.PI * 2);
+        ctx.arc(7, -5, 7, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#0b0f1a';
+        ctx.beginPath();
+        ctx.arc(-5, -4, 3, 0, Math.PI * 2);
+        ctx.arc(9, -4, 3, 0, Math.PI * 2);
+        ctx.fill();
+
+        // beak
+        ctx.fillStyle = '#ffcc00';
+        ctx.beginPath();
+        ctx.moveTo(2, 2);
+        ctx.lineTo(14, 4);
+        ctx.lineTo(2, 8);
+        ctx.closePath();
+        ctx.fill();
+
+        // brows
+        ctx.strokeStyle = '#3a1010';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(-14, -12);
+        ctx.lineTo(-2, -8);
+        ctx.moveTo(14, -12);
+        ctx.lineTo(2, -8);
+        ctx.stroke();
+      } else if (b.type === 'pig') {
+        // body
+        ctx.fillStyle = '#78e04a';
+        ctx.beginPath();
+        ctx.arc(0, 0, hw, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#2b6b12';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+
+        // snout
+        ctx.fillStyle = '#6cc93e';
+        ctx.beginPath();
+        ctx.ellipse(0, 2, 10, 8, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#1e4c0a';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+
+        // nostrils
+        ctx.fillStyle = '#124003';
+        ctx.beginPath();
+        ctx.arc(-4, 2, 2.2, 0, Math.PI * 2);
+        ctx.arc(4, 2, 2.2, 0, Math.PI * 2);
+        ctx.fill();
+
+        // eyes
+        ctx.fillStyle = '#fff';
+        ctx.beginPath();
+        ctx.arc(-9, -8, 8, 0, Math.PI * 2);
+        ctx.arc(9, -8, 8, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#0b1e05';
+        ctx.beginPath();
+        ctx.arc(-9, -7, 3.5, 0, Math.PI * 2);
+        ctx.arc(9, -7, 3.5, 0, Math.PI * 2);
+        ctx.fill();
+
+        // ears
+        ctx.fillStyle = '#5cc234';
+        ctx.beginPath();
+        ctx.arc(-hw + 4, -hh + 2, 8, 0, Math.PI * 2);
+        ctx.arc(hw - 4, -hh + 2, 8, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#1e4c0a';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      } else {
+        // wood block
+        const g = ctx.createLinearGradient(-hw, -hh, hw, hh);
+        g.addColorStop(0, '#f3d08a');
+        g.addColorStop(0.5, '#d8b460');
+        g.addColorStop(1, '#a88536');
+        ctx.fillStyle = g;
+        ctx.fillRect(-hw, -hh, b.w, b.h);
+        ctx.strokeStyle = '#6b4d1f';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(-hw, -hh, b.w, b.h);
+
+        // grain
+        ctx.strokeStyle = 'rgba(107,77,31,0.35)';
+        ctx.lineWidth = 1;
+        for (let i = -hh + 8; i < hh; i += 12) {
+          ctx.beginPath();
+          ctx.moveTo(-hw + 2, i);
+          ctx.lineTo(hw - 2, i);
+          ctx.stroke();
+        }
+      }
+      ctx.restore();
+    }
+
+    function drawOverlay(title, bodyText, btnText) {
+      ctx.fillStyle = 'rgba(6, 9, 20, 0.55)';
+      ctx.fillRect(0, 0, W, H);
+      ctx.fillStyle = '#fff';
+      ctx.font = 'bold clamp(28px, 5vw, 44px) system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(title, W / 2, H / 2 - 18);
+      ctx.font = 'clamp(14px, 2vw, 16px) system-ui, sans-serif';
+      ctx.fillText(bodyText, W / 2, H / 2 + 18);
+
+      const bw = 220, bh = 50;
+      const bx = W / 2 - bw / 2, by = H / 2 + 40;
+      ctx.fillStyle = '#ff3b6b';
+      ctx.beginPath();
+      ctx.roundRect(bx, by, bw, bh, 999);
+      ctx.fill();
+      ctx.fillStyle = '#fff';
+      ctx.font = 'bold 16px system-ui, sans-serif';
+      ctx.fillText(btnText, W / 2, by + 31);
+    }
+
+    function loop() {
+      update();
+      draw();
+      requestAnimationFrame(loop);
+    }
+
+    // ---------------------------- Input ----------------------------
+    startBtn.addEventListener('click', () => {
+      overlay.style.display = 'none';
+      resetSim();
+    });
+
+    cvs.addEventListener('pointerdown', () => {
+      if (state === STATE.AIMING && currentBird) {
+        state = STATE.AIMING;
+      }
+      if ((state === STATE.WON || state === STATE.LOST) && overlay.style.display !== 'none') {
+        return;
+      }
+      if ((state === STATE.WON || state === STATE.LOST)) {
+        overlay.style.display = 'none';
+        resetSim();
+      }
+    });
+
+    // Also allow clicking overlay buttons after end
+    startBtn.addEventListener('click', () => {
+      if (state === STATE.WON || state === STATE.LOST) {
+        overlay.style.display = 'none';
+        resetSim();
+      }
+    });
+
+    // Keyboard reset
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'r' || e.key === 'R') {
+        resetSim();
+        overlay.style.display = 'none';
+      }
+    });
+
+    // ---------------------------- Kickoff ----------------------------
+    resetSim();
+    state = STATE.MENU;
+    loop();
+
+  })();
+  </script>
+</body>
+</html>
